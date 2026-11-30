@@ -39,7 +39,10 @@ syntax enable
 
 if has("unix")
   "set shell=/bin/zsh
-  set shell=/bin/zsh\ -i  " .zshrcを読み込ませる。aliasなどが使用できる
+  " -i: .zshrcを読み込ませる。aliasなどが使用できる
+  " +m: ジョブ制御を切る。-i だけだと zsh が端末の前面プロセスを奪ったまま終わり、
+  "     CUI の vim が背後扱いになって suspend される(例: qfixhowm のメニュー Ctrl-c ,, の grep)
+  set shell=/bin/zsh\ -i\ +m
 endif
 
 " Reload vimrc
