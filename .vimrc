@@ -1784,6 +1784,26 @@ let QFixHowm_ShowSchedule     = 30   " ,y の予定一覧で、予定は30日前
 
 let g:QFixHowm_SwitchListActionLock = ['{ }', '{o}', '{x}'] " default: ['{ }', '{*}', '{-}']
 
+" 保存時に1行目がタイトル行でなければ `# ` 行を自動挿入する処理だけを止める
+" qfixhowm(plugin/env-cnv.vim)の QFixMemoBufWritePre() は未定義のときだけ定義されるので、ここで先に定義する
+" 中身は env-cnv.vim と同じで、qfixmemo#AddTitle(1) の呼び出しだけを除いている
+function! QFixMemoBufWritePre()
+  if g:QFixHowm_Autoformat > 0
+    if g:QFixHowm_SaveTime > -1
+      " タイムスタンプ付加
+      call qfixmemo#AddTime(1)
+    endif
+    if g:QFixHowm_SaveTime == 2
+      " タイムスタンプアップデート
+      call qfixmemo#UpdateTime(1)
+    endif
+    " ファイル末の空行を削除
+    call qfixmemo#DeleteNullLines(1)
+  endif
+  " キーワード作成
+  call qfixmemo#AddKeyword()
+endfunction
+
 " howm_dir のディレクトリがない環境では qfixmemo を無効化する
 " (存在しないと IsQFixMemo() が howm_dir の親ディレクトリ配下の .md を全てメモと誤判定し、保存時にタイトル行が挿入される)
 " howm_dir 未設定時の既定値 ~/howm はプラグイン読み込み時(env-cnv.vim)に設定され、.vimrc の時点では参照できないため同値を指定する
