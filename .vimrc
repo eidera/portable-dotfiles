@@ -1806,9 +1806,12 @@ execute 'nnoremap ' . QFixHowm_Key . ',k :call RecoveryHowmKeybind()<CR>'
 " howm_dir 配下のファイルに入ったら自動でリカバリーする
 " (~/howm はシンボリックリンクで、Vim はリンク先の実パスでファイルを開くため、
 "  qfixmemo の IsQFixMemo() がメモと判定できずキーバインドが設定されない)
+" メニュー(__HOWM_MENU__)はメニュー作成中のカレントディレクトリが howm_dir のため howm_dir 配下と判定されるが、
+" メニュー独自の <CR>(行の howm://… を開く)を上書きしてしまうので除外する
 augroup MyHowmAutoRecovery
   autocmd!
   autocmd BufEnter * if !get(g:, 'disable_qfixmemo', 0)
+    \ && bufname('%') !=# '__HOWM_MENU__'
     \ && stridx(resolve(expand('%:p')), resolve(expand(g:howm_dir)) . '/') == 0
     \ | call RecoveryHowmKeybind() | endif
 augroup END
