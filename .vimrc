@@ -351,6 +351,7 @@ nnoremap ,vs :<C-U>terminal<CR>
 " ,,o の対象(この順で判定): Markdown リンク [t](dest) → 自動リンク <scheme://...>
 "   → 参照リンク [t][ref] / [ref] → scheme://... → ファイル名(:行(:列) 付き可)
 " ファイルは新しいタブで開く。ディレクトリは netrw、テキスト以外は外部アプリ。存在しなければエラー
+" 外部アプリのファイルは拡張子ごとに1回の open にまとめ、URL は1件ずつ。前の open が終わってから次を出す
 
 " URLエンコード(英数字と -_.~/ 以外をUTF-8のバイト単位で %XX に変換)
 function! s:UrlEncode(str) abort
@@ -439,25 +440,84 @@ let s:open_external_exts = [
   \ 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'dmg',
   \ ]
 
-" 外部アプリで開く。kind は 'url' か 'file'
-function! s:OpenExternal(target, kind) abort
+" 外部アプリで開く。同じ拡張子は1回の open、URL は1件ずつ。キューで直列に実行する
+" (open を同時に複数出すと QuickTime などが1件だけ開く)
+let s:open_queue = []
+let s:open_pump_active = 0
+
+function! s:IsExternalOpen(path) abort
+  return !isdirectory(a:path) && index(s:open_external_exts, tolower(fnamemodify(a:path, ':e'))) >= 0
+endfunction
+
+" kind は 'url' か 'file'。ファイルを複数渡すのは macOS の open だけ
+function! s:SingleOpenCommand(kind, target) abort
   if has('mac')
-    let l:cmd = ['open', a:target]
+    return a:kind ==# 'url' ? ['open', a:target] : ['open', '--', a:target]
   elseif get(s:, 'is_termux', 0) || exists('$TERMUX_VERSION')
-    let l:cmd = [a:kind ==# 'url' ? 'termux-open-url' : 'termux-open', a:target]
-  else
-    let l:cmd = ['xdg-open', a:target]
+    return [a:kind ==# 'url' ? 'termux-open-url' : 'termux-open', a:target]
   endif
-  if !executable(l:cmd[0])
-    call s:FileUtilError('open: ' . l:cmd[0] . ' が見つかりません')
+  return ['xdg-open', a:target]
+endfunction
+
+" items は {'kind':'url'/'file', 'target':..., 'ext':拡張子}。出現順を保ち、同じ拡張子は先の open に足す
+" a:1 が 1 のとき拡張子でまとめる。省略時は MacVim (has('mac')) だけまとめる
+function! s:CoalesceExternalOpens(items, ...) abort
+  let l:batch = get(a:, 1, has('mac'))
+  let l:cmds = []
+  let l:ext_at = {}
+  for l:it in a:items
+    if l:it.kind ==# 'url' || !l:batch
+      call add(l:cmds, s:SingleOpenCommand(l:it.kind, l:it.target))
+    elseif has_key(l:ext_at, l:it.ext)
+      call add(l:cmds[l:ext_at[l:it.ext]], l:it.target)
+    else
+      let l:ext_at[l:it.ext] = len(l:cmds)
+      call add(l:cmds, ['open', '--', l:it.target])
+    endif
+  endfor
+  return l:cmds
+endfunction
+
+function! s:EnqueueOpenCommands(cmds) abort
+  if empty(a:cmds)
     return
   endif
-  if has('job')
-    call job_start(l:cmd, {'stoponexit': ''})
-  else
-    call system(join(map(copy(l:cmd), 'shellescape(v:val)')) . ' >/dev/null 2>&1 &')
+  call extend(s:open_queue, a:cmds)
+  if !s:open_pump_active
+    let s:open_pump_active = 1
+    call s:OpenExternalPump()
   endif
-  echo 'open: ' . a:target
+endfunction
+
+" キューの先頭を1つ実行し、終了したら次へ。引数は exit_cb の (job, status)
+function! s:OpenExternalPump(...) abort
+  while !empty(s:open_queue)
+    let l:cmd = remove(s:open_queue, 0)
+    if !executable(l:cmd[0])
+      call s:FileUtilError('open: ' . l:cmd[0] . ' が見つかりません')
+      continue
+    endif
+    let l:args = l:cmd[1:]
+    if get(l:args, 0, '') ==# '--'
+      let l:args = l:args[1:]
+    endif
+    echo 'open: ' . join(l:args, ' ')
+    if has('job')
+      try
+        call job_start(l:cmd, {'stoponexit': '', 'exit_cb': function('s:OpenExternalPump')})
+      catch
+        call s:FileUtilError('open: ' . l:cmd[0] . ' を起動できません')
+        continue
+      endtry
+      return
+    endif
+    call system(join(map(copy(l:cmd), 'shellescape(v:val)')) . ' >/dev/null 2>&1')
+  endwhile
+  let s:open_pump_active = 0
+endfunction
+
+function! s:OpenExternal(target, kind) abort
+  call s:EnqueueOpenCommands([s:SingleOpenCommand(a:kind, a:target)])
 endfunction
 
 " str 中の pat の全一致を [matchlist, 開始, 終了](0始まりのバイト位置・終了は含まない)で返す
@@ -657,7 +717,7 @@ function! s:OpenPath(path, lnum, cnum, frag) abort
     execute 'tabedit ' . fnameescape(a:path)
     return
   endif
-  if index(s:open_external_exts, tolower(fnamemodify(a:path, ':e'))) >= 0
+  if s:IsExternalOpen(a:path)
     call s:OpenExternal(a:path, 'file')
     return
   endif
@@ -783,9 +843,17 @@ function! s:OpenLinesInRange(l1, l2) abort
       return
     endif
   endif
+  let l:external = []
   for l:r in l:targets
-    call s:OpenResolved(l:r)
+    if l:r.kind ==# 'url'
+      call add(l:external, {'kind': 'url', 'target': l:r.url})
+    elseif s:IsExternalOpen(l:r.path)
+      call add(l:external, {'kind': 'file', 'target': l:r.path, 'ext': tolower(fnamemodify(l:r.path, ':e'))})
+    else
+      call s:OpenPath(l:r.path, l:r.lnum, l:r.cnum, l:r.frag)
+    endif
   endfor
+  call s:EnqueueOpenCommands(s:CoalesceExternalOpens(l:external))
   redraw
   let l:msg = printf('開いた: %d件 / 見つからない: %d件', len(l:targets), len(l:missing))
   if !empty(l:missing)
@@ -795,7 +863,7 @@ function! s:OpenLinesInRange(l1, l2) abort
 endfunction
 
 " これより多く開くときは確認する
-let s:open_confirm_over = 5
+let s:open_confirm_over = 10
 
 function! s:OpenUnderCursor(visual) abort
   if !a:visual
