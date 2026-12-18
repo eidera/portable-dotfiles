@@ -567,6 +567,38 @@ function fzf-open-bookmark() {
 zle -N fzf-open-bookmark
 bindkey "^o^o" fzf-open-bookmark
 ## }}}
+## C-o C-vでVestibuletブックマークを開く {{{
+# vb pickが「キー<TAB>選んだ行(TSV)」を出す。fzf内ではCtrl-R=関連項目、Ctrl-B=ブックマーク一覧に戻る、Ctrl-Y=コピー(コピー済みなので何もしない)
+if [[ $(uname -s) == Darwin ]]; then
+function fzf-vestibulet-bookmark() {
+    local out line key row id target_path
+    local -a cmd_parts
+    out=$(vb pick) || return
+    [ -n "$out" ] || return
+    key=${out%%$'\t'*}
+    line=${out#*$'\t'}
+    if [ "$key" = "copy" ] ; then
+      return
+    fi
+    cmd_parts=()
+    for row in ${(f)line}; do
+      [ -n "$row" ] || continue
+      id=$(printf '%s' "$row" | awk -F'\t' '{print $1}')
+      target_path=$(printf '%s' "$row" | awk -F'\t' '{print $10}')
+      if [ -d "$target_path" ]; then
+        cmd_parts+=("cd ${(q)target_path}")
+      elif [ -n "$id" ]; then
+        cmd_parts+=("vb open ${(q)id}")
+      fi
+    done
+    [ ${#cmd_parts} -gt 0 ] || return
+    BUFFER="${(j:; :)cmd_parts}"
+    zle accept-line
+}
+zle -N fzf-vestibulet-bookmark
+bindkey "^o^v" fzf-vestibulet-bookmark
+fi
+## }}}
 ## C-o C-p fでカレントディレクトリ以下のファイルパスを取得 {{{
 function fzf-open-under-file() {
     # ディレクトリ移動と同様にfind使おうと思ったが良く分からない挙動のデバッグする時間がなかったのでagを使う方式で一旦実装

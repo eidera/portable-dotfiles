@@ -1,0 +1,355 @@
+#!/bin/zsh
+# vb - Vestibulet ブックマークを fzf (zsh / Vim) で使う共通コマンド。
+# GrabCue の `vb` モード相当。データ取得は Vestibulet 公式 library-read CLI
+# (apiVersion 1) の JSON のみを使い、内部保存形式には依存しない。
+#   vestibulet library revision / library snapshot / items related <id>
+#
+# 出力形式 (list / related): タブ区切り1行1件
+#   1:id 2:kind 3:名前 4:パス(無ければURL/ bundleID) 5:関連数 6:利用可(1/0)
+#   7:ブックマーク(1/0) 8:タグ(カンマ区切り) 9:最終アクセス 10:パス 11:URL 12:表示用関連注記
+#
+# 環境変数:
+#   VB_VESTIBULET_BIN  CLI のパス (既定: /Applications/Vestibulet.app/Contents/MacOS/Vestibulet)
+#   VB_CACHE_DIR       キャッシュ先 (既定: ${XDG_CACHE_HOME:-~/.cache}/vb)
+#
+# revision が変わっていないかぎり snapshot はキャッシュを使い、
+# list / related で取得した全項目を items.tsv に混ぜて補う。これにより
+# ブックマークでない関連ピアも `show` で引ける。
+
+VB_BIN=${VB_VESTIBULET_BIN:-/Applications/Vestibulet.app/Contents/MacOS/Vestibulet}
+VB_CACHE_DIR=${VB_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vb}
+
+# 自スクリプトの絶対パス (関数内では $0 が関数名になるため最上位で取る)
+VB_SELF=$0
+if [[ $VB_SELF != */* ]]; then
+  VB_SELF=$(command -v -- "$VB_SELF" 2>/dev/null) || VB_SELF=$0
+fi
+VB_SELF=${VB_SELF:A}
+
+die() {
+  print -u2 -- "vb: $*"
+  exit 1
+}
+
+need_jq() {
+  command -v jq >/dev/null 2>&1 || die "jq が必要です (PATH にありません)"
+}
+
+resolve_self() {
+  print -r -- "$VB_SELF"
+}
+
+ensure_cache_dir() {
+  mkdir -p -- "$VB_CACHE_DIR" || die "キャッシュ用ディレクトリを作れません: $VB_CACHE_DIR"
+}
+
+fetch_revision() {
+  [[ -x $VB_BIN ]] || return 1
+  local rev
+  rev=$("$VB_BIN" library revision 2>/dev/null | jq -er 'select(.apiVersion == 1) | .revision') || return 1
+  [[ -n $rev ]] || return 1
+  print -r -- "$rev"
+}
+
+# snapshot.json と revision.txt を最新に保つ。revision 不一致のときだけ取り直す。
+ensure_snapshot() {
+  ensure_cache_dir
+  local want="" have=""
+  [[ -f $VB_CACHE_DIR/revision.txt ]] && have=$(<"$VB_CACHE_DIR/revision.txt")
+  want=$(fetch_revision) || want=""
+  if [[ -n $want && $want == $have && -f $VB_CACHE_DIR/snapshot.json ]]; then
+    return 0
+  fi
+  [[ -x $VB_BIN ]] || die "Vestibulet CLI が見つかりません: $VB_BIN"
+  local json
+  json=$("$VB_BIN" library snapshot 2>/dev/null) || die "library snapshot の取得に失敗しました"
+  print -r -- "$json" | jq -e 'select(.apiVersion == 1 and .responseType == "snapshot" and (.bookmarks | type == "array"))' >/dev/null \
+    || die "library snapshot の応答が不正です"
+  print -r -- "$json" > "$VB_CACHE_DIR/snapshot.json"
+  if [[ -n $want ]]; then
+    print -r -- "$want" > "$VB_CACHE_DIR/revision.txt"
+  else
+    # revision が取れなくても snapshot 自体は使える。次回も取り直すため古い revision は残す。
+    :
+  fi
+}
+
+# jq の @tsv 用1行式 (項目1つを配列にする部分)。sort 済みの配列を .[] で流す前提。
+jq_row_def='
+  def clean: gsub("[\t\r\n]"; " ");
+  def row: [
+    (.id // ""),
+    (.kind // ""),
+    ((.displayName // "") | clean),
+    ((.path // .url // .bundleID // "") | clean),
+    (.relatedPeerCount // 0),
+    (if .isAvailable then 1 else 0 end),
+    (if .isBookmarked then 1 else 0 end),
+    (((.tags // []) | join(",")) | clean),
+    (.lastAccessedAt // ""),
+    ((.path // "") | clean),
+    ((.url // "") | clean),
+    (if (.relatedPeerCount // 0) > 0 then "関連 " + ((.relatedPeerCount // 0) | tostring) else "" end)
+  ] | @tsv;
+'
+
+# 取得したTSVを items.tsv に混ぜる (id で重複排除、後勝ち)。
+merge_items_text() {
+  local text=$1
+  [[ -n $text ]] || return 0
+  ensure_cache_dir
+  local dest="$VB_CACHE_DIR/items.tsv" merged=""
+  merged=$({
+    [[ -f $dest ]] && cat -- "$dest"
+    print -r -- "$text"
+  } | awk -F'\t' '{ if (!($1 in seen)) { seen[$1]=1; ks[++k]=$1 } buf[$1]=$0 }
+      END { for (i=k; i>=1; i--) print buf[ks[i]] }')
+  print -r -- "$merged" > "$dest"
+}
+
+emit_and_merge() {
+  local out=$1
+  print -r -- "$out"
+  merge_items_text "$out"
+}
+
+cmd_list() {
+  need_jq
+  ensure_snapshot
+  local out
+  out=$(jq -r "${jq_row_def} (.bookmarks | sort_by([(.lastAccessedAt // \"\"), .displayName]) | reverse)[] | row" \
+    "$VB_CACHE_DIR/snapshot.json") || die "snapshot の解析に失敗しました"
+  emit_and_merge "$out"
+}
+
+cmd_related() {
+  need_jq
+  local id=$1
+  [[ -n $id ]] || die "related: id が必要です"
+  ensure_cache_dir
+  [[ -x $VB_BIN ]] || die "Vestibulet CLI が見つかりません: $VB_BIN"
+  local json
+  json=$("$VB_BIN" items related "$id" 2>/dev/null) || die "items related の取得に失敗しました ($id)"
+  print -r -- "$json" | jq -e 'select(.apiVersion == 1 and .responseType == "related")' >/dev/null \
+    || die "items related の応答が不正です"
+  local out
+  out=$(print -r -- "$json" | jq -r "${jq_row_def} .items[] | row") \
+    || die "related の解析に失敗しました"
+  # 並びは提供側の正規順のまま (先頭=アンカー)。ここでは並べ替えない。
+  emit_and_merge "$out"
+}
+
+# id で1件をTSVで返す。まず items.tsv (高速・プレビュー用)、次に snapshot。
+find_item() {
+  local id=$1 line=""
+  if [[ -f $VB_CACHE_DIR/items.tsv ]]; then
+    line=$(awk -F'\t' -v id="$id" '$1 == id { print; exit }' "$VB_CACHE_DIR/items.tsv")
+  fi
+  if [[ -n $line ]]; then
+    print -r -- "$line"
+    return 0
+  fi
+  ensure_snapshot
+  line=$(jq -r --arg id "$id" "${jq_row_def} (((.bookmarks // []) + [((.itemsById // {}) | values[])]) | map(select(.id == \$id)) | .[0] | select(. != null) | row)" \
+    "$VB_CACHE_DIR/snapshot.json")
+  if [[ -n $line ]]; then
+    merge_items_text "$line"
+    print -r -- "$line"
+    return 0
+  fi
+  return 1
+}
+
+# TSV 1行を TSV_* グローバルに分解する。
+# zsh の read は IFS の空白 (タブ含む) をまとめてしまうため、awk で1項目ずつ取る。
+tsv_field() {
+  print -r -- "$1" | awk -F'\t' -v n="$2" '{ print $n }'
+}
+parse_tsv() {
+  TSV_ID=$(tsv_field "$1" 1)
+  TSV_KIND=$(tsv_field "$1" 2)
+  TSV_NAME=$(tsv_field "$1" 3)
+  TSV_POU=$(tsv_field "$1" 4)
+  TSV_REL=$(tsv_field "$1" 5)
+  TSV_AVAIL=$(tsv_field "$1" 6)
+  TSV_BM=$(tsv_field "$1" 7)
+  TSV_TAGS=$(tsv_field "$1" 8)
+  TSV_LAST=$(tsv_field "$1" 9)
+  TSV_PATH=$(tsv_field "$1" 10)
+  TSV_URL=$(tsv_field "$1" 11)
+  TSV_EXTRA=$(tsv_field "$1" 12)
+}
+
+cmd_show() {
+  need_jq
+  local id=$1 line=""
+  [[ -n $id ]] || die "show: id が必要です"
+  line=$(find_item "$id") || die "項目が見つかりません: $id"
+  parse_tsv "$line"
+  print -r -- "名前: $TSV_NAME"
+  print -r -- "種類: $TSV_KIND"
+  if [[ -n $TSV_PATH ]]; then
+    print -r -- "パス: $TSV_PATH"
+    if [[ -e $TSV_PATH ]]; then
+      print -r -- "実在: します"
+    else
+      print -r -- "実在: しません"
+    fi
+  fi
+  [[ -n $TSV_URL ]] && print -r -- "URL: $TSV_URL"
+  if [[ -z $TSV_PATH && -z $TSV_URL && -n $TSV_POU ]]; then
+    print -r -- "対象: $TSV_POU"
+  fi
+  [[ -n $TSV_TAGS ]] && print -r -- "タグ: $TSV_TAGS"
+  [[ -n $TSV_LAST ]] && print -r -- "最終アクセス: $TSV_LAST"
+  print -r -- "関連項目: ${TSV_REL:-0}"
+  if [[ $TSV_AVAIL == 1 ]]; then
+    print -r -- "状態: 利用できます"
+  else
+    print -r -- "状態: 利用できません (missing)"
+  fi
+  if [[ $TSV_BM == 1 ]]; then
+    print -r -- "ブックマーク: はい"
+  else
+    print -r -- "ブックマーク: いいえ"
+  fi
+}
+
+uuid_b64url() {
+  local hex=${1//-/}
+  printf '%s' "$hex" | xxd -r -p | base64 | tr -d '\n\r' | tr '+/' '-_' | tr -d '='
+}
+
+uri_encode() {
+  jq -rn --arg v "$1" '$v | @uri'
+}
+
+copy_text_str() {
+  command -v pbcopy >/dev/null 2>&1 || die "pbcopy が見つかりません"
+  printf '%s' "$1" | pbcopy
+}
+
+cmd_copy_text() {
+  local text
+  text=$(cat)
+  copy_text_str "$text"
+}
+
+open_url() {
+  command -v open >/dev/null 2>&1 || die "open コマンドが見つかりません"
+  open "$1"
+}
+
+cmd_open() {
+  need_jq
+  local id=$1 mode=${2:-default} line=""
+  [[ -n $id ]] || die "open: id が必要です"
+  line=$(find_item "$id") || die "項目が見つかりません: $id"
+  parse_tsv "$line"
+  case $mode in
+    copy)
+      if [[ -n $TSV_PATH ]]; then
+        copy_text_str "$TSV_PATH"
+      elif [[ -n $TSV_URL ]]; then
+        copy_text_str "$TSV_URL"
+      else
+        copy_text_str "$TSV_POU"
+      fi
+      ;;
+    route|ask)
+      [[ -n $TSV_PATH ]] || die "open-router にはパスが必要です: $TSV_NAME"
+      open_url "vestibulet://open-router/$mode?path=$(uri_encode "$TSV_PATH")"
+      ;;
+    filer)
+      [[ -n $TSV_PATH ]] || die "filer で開くにはパスが必要です: $TSV_NAME"
+      open_url "vestibulet://filer/open?path=$(uri_encode "$TSV_PATH")"
+      ;;
+    finder)
+      [[ -n $TSV_PATH ]] || die "Finder で開くにはパスが必要です: $TSV_NAME"
+      if [[ -d $TSV_PATH ]]; then
+        open_cmd=("$TSV_PATH")
+      else
+        open_cmd=(-R "$TSV_PATH")
+      fi
+      command -v open >/dev/null 2>&1 || die "open コマンドが見つかりません"
+      open "${open_cmd[@]}"
+      ;;
+    default)
+      [[ $TSV_AVAIL == 1 ]] || die "利用できない項目です: $TSV_NAME"
+      case $TSV_KIND in
+        folder)
+          [[ -n $TSV_PATH ]] || die "パスがありません: $TSV_NAME"
+          open_url "vestibulet://filer/open?path=$(uri_encode "$TSV_PATH")"
+          ;;
+        *)
+          open_url "vestibulet://item/$(uuid_b64url "$TSV_ID")"
+          ;;
+      esac
+      ;;
+    *)
+      die "未知の開き方です: $mode (default|filer|finder|route|ask|copy)"
+      ;;
+  esac
+}
+
+cmd_pick() {
+  need_jq
+  command -v fzf >/dev/null 2>&1 || die "fzf が見つかりません"
+  local self_abs
+  self_abs=$(resolve_self)
+  local initial
+  initial=$("$self_abs" list) || exit $?
+  [[ -n $initial ]] || die "ブックマークがありません"
+  local out="" keyraw="" sel="" key=""
+  out=$(print -r -- "$initial" | fzf \
+    --prompt='[VESTIBULET BOOKMARK] ' \
+    --delimiter=$'\t' \
+    --with-nth=3,4,12 \
+    --tiebreak=index \
+    --multi \
+    --expect=ctrl-y \
+    --bind="ctrl-r:reload($self_abs related {1})" \
+    --bind="ctrl-b:reload($self_abs list)" \
+    --preview="$self_abs show {1}" \
+    --preview-window='right:45%:wrap')
+  local st=$?
+  [[ $st -eq 0 ]] || exit $st
+  if [[ $out == *$'\n'* ]]; then
+    keyraw=${out%%$'\n'*}
+    sel=${out#*$'\n'}
+  else
+    keyraw=""
+    sel=$out
+  fi
+  if [[ $keyraw == ctrl-y ]]; then
+    key=copy
+    local text
+    text=$(print -r -- "$sel" | awk -F'\t' '{ print ($10 != "" ? $10 : ($11 != "" ? $11 : $4)) }')
+    copy_text_str "$text"
+  else
+    key=enter
+  fi
+  printf '%s\t%s\n' "$key" "$sel"
+}
+
+usage() {
+  print -r -- "使い方: vb <コマンド> [引数]"
+  print -r -- "  list                 ブックマークをTSVで出す"
+  print -r -- "  related <id>         関連項目をTSVで出す (先頭=アンカー、提供側の順序)"
+  print -r -- "  show <id>            プレビュー用の詳細を出す"
+  print -r -- "  open <id> [mode]     開く (default|filer|finder|route|ask|copy)"
+  print -r -- "  copy-text            標準入力を pbcopy する"
+  print -r -- "  pick                 fzf で選ぶ。Enter/Ctrl-Y のキーと選んだ行をTSVで出す"
+}
+
+case ${1:-} in
+  list) cmd_list ;;
+  related) cmd_related "${2:-}" ;;
+  show) cmd_show "${2:-}" ;;
+  open) cmd_open "${2:-}" "${3:-default}" ;;
+  copy-text) cmd_copy_text ;;
+  pick) cmd_pick ;;
+  -h|--help|help) usage ;;
+  "") usage; exit 1 ;;
+  *) print -u2 -- "vb: 未知のコマンドです: $1"; usage >&2; exit 1 ;;
+esac

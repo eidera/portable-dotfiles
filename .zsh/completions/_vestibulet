@@ -17,6 +17,15 @@ _vestibulet() {
         export)
           _vestibulet_export
           ;;
+        status)
+          _vestibulet_status
+          ;;
+        library)
+          _vestibulet_library
+          ;;
+        items)
+          _vestibulet_items
+          ;;
         bookmark)
           _vestibulet_bookmark
           ;;
@@ -43,6 +52,9 @@ _vestibulet_commands() {
     'smoke:動作確認（スモークテスト）'
     'copy-link:リンクをコピー形式に変換 --input <link>'
     'export:ライブラリを書き出し --destination <path>'
+    'status:状態・版・capabilities を JSON で表示'
+    'library:ライブラリの revision・スナップショット取得'
+    'items:関連項目の取得（公式 IF）'
     'bookmark:ブックマーク一覧・関連項目の取得'
     'item:ライブラリ項目の一覧'
     'shelf:一時棚への投入・一覧'
@@ -77,6 +89,94 @@ _vestibulet_copy_link() {
 _vestibulet_export() {
   _arguments \
     '--destination[書き出し先パス]:path:_files'
+}
+
+_vestibulet_ids() {
+  local cache="${VB_CACHE_DIR:-$HOME/.cache/vb}/items.tsv"
+  if [[ -f "$cache" ]]; then
+    local -a ids
+    ids=(${(f)"$(awk -F'\t' '{print $1 "\t" $3}' "$cache" 2>/dev/null)"})
+    (( ${#ids} )) && _describe 'bookmark' ids
+  fi
+}
+
+_vestibulet_status() {
+  _arguments \
+    '--library[ライブラリパス上書き]:path:_files'
+}
+
+_vestibulet_library() {
+  local context state state_descr line
+  typeset -A opt_args
+
+  _arguments -C \
+    '1: :_vestibulet_library_commands' \
+    '*::arg:->args'
+
+  case "$state" in
+    args)
+      case $words[1] in
+        revision)
+          _vestibulet_library_revision
+          ;;
+        snapshot)
+          _vestibulet_library_snapshot
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_vestibulet_library_commands() {
+  local -a commands
+  commands=(
+    'revision:現在のライブラリ revision を取得'
+    'snapshot:ライブラリのスナップショット（JSON）を取得'
+  )
+  _describe 'library command' commands
+}
+
+_vestibulet_library_revision() {
+  _arguments \
+    '--library[ライブラリパス上書き]:path:_files'
+}
+
+_vestibulet_library_snapshot() {
+  _arguments \
+    '--library[ライブラリパス上書き]:path:_files'
+}
+
+_vestibulet_items() {
+  local context state state_descr line
+  typeset -A opt_args
+
+  _arguments -C \
+    '1: :_vestibulet_items_commands' \
+    '*::arg:->args'
+
+  case "$state" in
+    args)
+      case $words[1] in
+        related)
+          _vestibulet_items_related
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_vestibulet_items_commands() {
+  local -a commands
+  commands=(
+    'related:指定 ID の関連項目（JSON）'
+  )
+  _describe 'items command' commands
+}
+
+_vestibulet_items_related() {
+  _arguments \
+    '1:id:_vestibulet_ids' \
+    '--library[ライブラリパス上書き]:path:_files'
 }
 
 _vestibulet_bookmark() {
@@ -118,7 +218,7 @@ _vestibulet_bookmark_list() {
 
 _vestibulet_bookmark_related() {
   _arguments \
-    '--id[対象ブックマークの UUID]:uuid:' \
+    '--id[対象ブックマークの UUID]:uuid:_vestibulet_ids' \
     '--format[出力形式]:format:_vestibulet_formats' \
     '--library[ライブラリパス上書き]:path:_files'
 }
@@ -234,7 +334,7 @@ _vestibulet_filer_commands() {
 
 _vestibulet_filer_open() {
   _arguments \
-    '1:path:_files'
+    '1::path:_files'
 }
 
 _vestibulet_open_router() {

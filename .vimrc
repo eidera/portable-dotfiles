@@ -1045,6 +1045,7 @@ let s:palette_items = [
   \ ['<C-W><C-Y>', 'n', '開いているファイルのパス・リンクをコピー'],
   \ [',,o', 'n', 'カーソル下のファイル/URL/リンクを開く'],
   \ [',,o', 'x', '選択範囲のファイル/URL/リンクを開く'],
+  \ [',vb', 'n', 'Vestibulet ブックマークを開く', {'when': 'has("mac") && filereadable(s:VestibuletVbAbs())'}],
   \ ['', 'n', 'session ...', {'menu': 'session'}],
   \ ['', 'n', 'utilities ...', {'menu': 'utilities'}],
   \ ]
@@ -1165,6 +1166,137 @@ endfunction
 
 nnoremap <silent> ,<Space> :<C-u>call <SID>Palette('n')<CR>
 xnoremap <silent> ,<Space> :<C-u>call <SID>Palette('x')<CR>
+" }}}
+" Vestibuletブックマーク (,vb) {{{
+" データ取得と開く処理は共通コマンド vb (bin/mac/vb) に寄せ、ここは fzf の表示と選んだ後の開き方だけを持つ
+" 一覧の行はTSV: id kind 名前 パス/URL 関連数 利用可 ブックマーク タグ 最終アクセス パス URL 関連注記
+function! s:VestibuletVbAbs() abort
+  let l:p = exepath('vb')
+  if empty(l:p)
+    let l:p = expand('~/bin/mac/vb')
+  endif
+  return l:p
+endfunction
+
+function! s:VestibuletSink(lines) abort
+  if empty(a:lines)
+    return
+  endif
+  " --expect を使うと1行目は押したキー (Ctrl-T/Ctrl-V/Ctrl-Y、Enterなら '') が来る
+  let l:key = ''
+  let l:selected = a:lines
+  if len(a:lines) >= 2
+    let l:key = a:lines[0]
+    let l:selected = a:lines[1:]
+  endif
+  if empty(l:selected)
+    return
+  endif
+  let l:vb = s:VestibuletVbAbs()
+  if l:key !=# 'ctrl-y' && len(l:selected) > get(s:, 'open_confirm_over', 10)
+    redraw
+    if input(printf('%d件開きます。よろしいですか? (y/[n]): ', len(l:selected))) !=# 'y'
+      redraw
+      echomsg 'open: 中止しました'
+      return
+    endif
+  endif
+  if l:key ==# 'ctrl-y'
+    let l:texts = []
+    for l:line in l:selected
+      if empty(l:line)
+        continue
+      endif
+      let l:f = split(l:line, "\t", 1)
+      if len(l:f) < 5
+        continue
+      endif
+      let l:text = !empty(get(l:f, 9, '')) ? l:f[9] : (!empty(get(l:f, 10, '')) ? l:f[10] : l:f[3])
+      if !empty(l:text)
+        call add(l:texts, l:text)
+      endif
+    endfor
+    if empty(l:texts)
+      return
+    endif
+    call system(shellescape(l:vb) . ' copy-text', join(l:texts, "\n"))
+    if v:shell_error
+      echohl ErrorMsg | echomsg 'vb: コピーに失敗しました' | echohl None
+    else
+      echomsg len(l:texts) . ' 件コピーしました'
+    endif
+    return
+  endif
+  let l:external_cmds = []
+  for l:line in l:selected
+    if empty(l:line)
+      continue
+    endif
+    let l:f = split(l:line, "\t", 1)
+    if len(l:f) < 5
+      continue
+    endif
+    let l:id = l:f[0]
+    let l:kind = l:f[1]
+    let l:pou = l:f[3]
+    let l:avail = get(l:f, 5, '0')
+    let l:path = get(l:f, 9, '')
+    let l:url = get(l:f, 10, '')
+    " フォルダだけ :edit 系で開き(既定のExplorerに任せる)、それ以外は Vestibulet に委ねる
+    if l:kind ==# 'folder' && l:avail ==# '1' && !empty(l:path) && isdirectory(l:path)
+      if l:key ==# 'ctrl-t'
+        execute 'tabedit ' . fnameescape(l:path)
+      elseif l:key ==# 'ctrl-v'
+        execute 'vsplit ' . fnameescape(l:path)
+      else
+        execute 'edit ' . fnameescape(l:path)
+      endif
+    else
+      call add(l:external_cmds, [l:vb, 'open', l:id, 'default'])
+    endif
+  endfor
+  if !empty(l:external_cmds)
+    call s:EnqueueOpenCommands(l:external_cmds)
+  endif
+endfunction
+
+function! s:Vestibulet() abort
+  " exists() は autoload を読み込まないため、ファイルの有無も併せて見る
+  if !exists('*fzf#run') && empty(globpath(&runtimepath, 'autoload/fzf.vim'))
+    echohl ErrorMsg | echomsg 'fzf がありません' | echohl None
+    return
+  endif
+  let l:vb = s:VestibuletVbAbs()
+  if !filereadable(l:vb)
+    echohl ErrorMsg | echomsg 'vb が見つかりません: ' . l:vb | echohl None
+    return
+  endif
+  let l:qvb = shellescape(l:vb)
+  let l:opts = [
+    \ '--prompt=[VESTIBULET BOOKMARK] ',
+    \ '--layout=reverse',
+    \ '--height=~60%',
+    \ '--cycle',
+    \ '--tiebreak=index',
+    \ '--multi',
+    \ '--delimiter=' . "\t",
+    \ '--with-nth=3,4,12',
+    \ '--expect=ctrl-t,ctrl-v,ctrl-y',
+    \ '--bind=ctrl-r:reload(' . l:qvb . ' related {1})',
+    \ '--bind=ctrl-b:reload(' . l:qvb . ' list)',
+    \ '--preview=' . l:qvb . ' show {1}',
+    \ '--preview-window=right:45%:wrap',
+    \ ]
+  call fzf#run(fzf#wrap({
+    \ 'source': l:qvb . ' list',
+    \ 'sink*': function('s:VestibuletSink'),
+    \ 'options': l:opts,
+    \ }))
+endfunction
+
+if has('mac')
+  nnoremap <silent> ,vb :<C-u>call <SID>Vestibulet()<CR>
+endif
 " }}}
 " 開いているファイルをVSCodeなどいくつかのアプリケーションをfzfで選択的に開く {{{
 if has("mac")

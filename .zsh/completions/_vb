@@ -1,0 +1,76 @@
+#compdef vb
+
+_vb() {
+  local context state state_descr line
+  typeset -A opt_args
+
+  _arguments -C \
+    '1: :_vb_commands' \
+    '*::arg:->args'
+
+  case "$state" in
+    args)
+      case $words[1] in
+        related|show)
+          _vb_id_arg
+          ;;
+        open)
+          _vb_open
+          ;;
+        list|pick|copy-text)
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_vb_commands() {
+  local -a commands
+  commands=(
+    'list:ブックマークをTSVで出す'
+    'related:関連項目をTSVで出す'
+    'show:プレビュー用の詳細を出す'
+    'open:開く (default|filer|finder|route|ask|copy)'
+    'copy-text:標準入力をコピー'
+    'pick:fzf で選ぶ'
+    'help:使い方を表示'
+    '--help:使い方を表示'
+    '-h:使い方を表示'
+  )
+  _describe 'command' commands
+}
+
+_vb_ids() {
+  local cache="${VB_CACHE_DIR:-$HOME/.cache/vb}/items.tsv"
+  if [[ -f "$cache" ]]; then
+    local -a ids
+    ids=(${(f)"$(awk -F'\t' '{print $1 "\t" $3}' "$cache" 2>/dev/null)"})
+    (( ${#ids} )) && _describe 'bookmark' ids
+  fi
+}
+
+_vb_id_arg() {
+  _arguments \
+    '1:id:_vb_ids'
+}
+
+_vb_open_modes() {
+  local -a modes
+  modes=(
+    'default:既定の開き方'
+    'filer:ファイラで開く'
+    'finder:Finder で開く'
+    'route:OpenRouter のルールで開く'
+    'ask:OpenRouter でアプリを選んで開く'
+    'copy:パス（無ければ URL）をコピー'
+  )
+  _describe 'mode' modes
+}
+
+_vb_open() {
+  _arguments \
+    '1:id:_vb_ids' \
+    '2:mode:_vb_open_modes'
+}
+
+_vb "$@"
