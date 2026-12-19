@@ -17,6 +17,9 @@ _vb() {
         open)
           _vb_open
           ;;
+        related-path|pick-related)
+          _arguments '1:path:_files'
+          ;;
         list|pick|copy-text)
           ;;
       esac
@@ -29,10 +32,12 @@ _vb_commands() {
   commands=(
     'list:ブックマークをTSVで出す'
     'related:関連項目をTSVで出す'
+    'related-path:パスに関連する項目をTSVで出す'
     'show:プレビュー用の詳細を出す'
     'open:開く (default|filer|finder|route|ask|copy)'
     'copy-text:標準入力をコピー'
     'pick:fzf で選ぶ'
+    'pick-related:パスに関連する項目を fzf で選ぶ'
     'help:使い方を表示'
     '--help:使い方を表示'
     '-h:使い方を表示'

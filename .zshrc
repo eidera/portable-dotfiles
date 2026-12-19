@@ -570,10 +570,10 @@ bindkey "^o^o" fzf-open-bookmark
 ## C-o C-vでVestibuletブックマークを開く {{{
 # vb pickが「キー<TAB>選んだ行(TSV)」を出す。fzf内ではCtrl-R=関連項目、Ctrl-B=ブックマーク一覧に戻る、Ctrl-Y=コピー(コピー済みなので何もしない)
 if [[ $(uname -s) == Darwin ]]; then
-function fzf-vestibulet-bookmark() {
-    local out line key row id target_path
+# vb pick / pick-related の出力 (キー<TAB>選んだ行群) をコマンドラインに適用する共通処理
+function fzf-vestibulet-apply() {
+    local out=$1 line key row id target_path
     local -a cmd_parts
-    out=$(vb pick) || return
     [ -n "$out" ] || return
     key=${out%%$'\t'*}
     line=${out#*$'\t'}
@@ -595,8 +595,22 @@ function fzf-vestibulet-bookmark() {
     BUFFER="${(j:; :)cmd_parts}"
     zle accept-line
 }
+function fzf-vestibulet-bookmark() {
+    local out
+    out=$(vb pick) || return
+    fzf-vestibulet-apply "$out"
+}
 zle -N fzf-vestibulet-bookmark
 bindkey "^o^v" fzf-vestibulet-bookmark
+# C-o C-rでカレントディレクトリに関連するVestibulet項目を開く
+# 関連が無ければ空の一覧が開き、fzf内でCtrl-Bでブックマーク一覧に切り替えられる
+function fzf-vestibulet-related() {
+    local out
+    out=$(vb pick-related "$PWD") || return
+    fzf-vestibulet-apply "$out"
+}
+zle -N fzf-vestibulet-related
+bindkey "^o^r" fzf-vestibulet-related
 fi
 ## }}}
 ## C-o C-p fでカレントディレクトリ以下のファイルパスを取得 {{{

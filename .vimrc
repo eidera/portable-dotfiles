@@ -1046,6 +1046,7 @@ let s:palette_items = [
   \ [',,o', 'n', 'カーソル下のファイル/URL/リンクを開く'],
   \ [',,o', 'x', '選択範囲のファイル/URL/リンクを開く'],
   \ [',vb', 'n', 'Vestibulet ブックマークを開く', {'when': 'has("mac") && filereadable(s:VestibuletVbAbs())'}],
+  \ [',vr', 'n', 'Vestibulet 関連項目を開く', {'when': 'has("mac") && filereadable(s:VestibuletVbAbs())'}],
   \ ['', 'n', 'session ...', {'menu': 'session'}],
   \ ['', 'n', 'utilities ...', {'menu': 'utilities'}],
   \ ]
@@ -1294,8 +1295,65 @@ function! s:Vestibulet() abort
     \ }))
 endfunction
 
+" カレントバッファ (ファイル/ディレクトリ) に関連する項目を開く (,vr)
+" 第1候補=開いているパス、第2候補=その親 (無名バッファ等はカレントディレクトリ)。
+" 関連が無ければ空の一覧が開き、Ctrl-B でブックマーク一覧に切り替えられる。
+function! s:VestibuletRelated() abort
+  if !exists('*fzf#run') && empty(globpath(&runtimepath, 'autoload/fzf.vim'))
+    echohl ErrorMsg | echomsg 'fzf がありません' | echohl None
+    return
+  endif
+  let l:vb = s:VestibuletVbAbs()
+  if !filereadable(l:vb)
+    echohl ErrorMsg | echomsg 'vb が見つかりません: ' . l:vb | echohl None
+    return
+  endif
+  let l:bufpath = expand('%:p')
+  let l:candidates = []
+  if !empty(l:bufpath) && (filereadable(l:bufpath) || isdirectory(l:bufpath))
+    call add(l:candidates, l:bufpath)
+    call add(l:candidates, fnamemodify(l:bufpath, ':h'))
+  else
+    call add(l:candidates, getcwd())
+  endif
+  let l:rows = []
+  for l:candidate in l:candidates
+    let l:out = system(shellescape(l:vb) . ' related-path ' . shellescape(l:candidate))
+    if !v:shell_error && !empty(trim(l:out))
+      let l:rows = split(trim(l:out), "\n")
+      break
+    endif
+  endfor
+  let l:qvb = shellescape(l:vb)
+  let l:header = empty(l:rows)
+    \ ? '関連項目なし (Ctrl-B: ブックマーク一覧)'
+    \ : 'Ctrl-B: ブックマーク一覧 / Ctrl-R: 関連を再表示 / Ctrl-Y: コピー'
+  let l:opts = [
+    \ '--prompt=[VESTIBULET RELATED] ',
+    \ '--header=' . l:header,
+    \ '--layout=reverse',
+    \ '--height=~60%',
+    \ '--cycle',
+    \ '--tiebreak=index',
+    \ '--multi',
+    \ '--delimiter=' . "\t",
+    \ '--with-nth=3,4,12',
+    \ '--expect=ctrl-t,ctrl-v,ctrl-y',
+    \ '--bind=ctrl-r:reload(' . l:qvb . ' related {1})',
+    \ '--bind=ctrl-b:reload(' . l:qvb . ' list)',
+    \ '--preview=' . l:qvb . ' show {1}',
+    \ '--preview-window=right:45%:wrap',
+    \ ]
+  call fzf#run(fzf#wrap({
+    \ 'source': l:rows,
+    \ 'sink*': function('s:VestibuletSink'),
+    \ 'options': l:opts,
+    \ }))
+endfunction
+
 if has('mac')
   nnoremap <silent> ,vb :<C-u>call <SID>Vestibulet()<CR>
+  nnoremap <silent> ,vr :<C-u>call <SID>VestibuletRelated()<CR>
 endif
 " }}}
 " 開いているファイルをVSCodeなどいくつかのアプリケーションをfzfで選択的に開く {{{
