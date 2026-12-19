@@ -1877,6 +1877,7 @@ command! -nargs=0 MakeProjectFileForProjectlocal :call MakeProjectFileForProject
 nnoremap <C-W><C-R>oo :<C-U>Unite bm/list<CR>
 " }}}
 " nerdtreeの設定 {{{
+let g:NERDTreeHijackNetrw = 0
 nnoremap <silent> ,,f :NERDTreeToggle<CR>
 " }}}
 " VimFiler.vimの設定 {{{
