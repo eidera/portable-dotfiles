@@ -1252,8 +1252,24 @@ function! s:VestibuletSink(lines) abort
       else
         execute 'edit ' . fnameescape(l:path)
       endif
-    else
+    elseif !empty(l:id)
       call add(l:external_cmds, [l:vb, 'open', l:id, 'default'])
+    elseif !empty(l:path) && filereadable(l:path)
+      " ディレクトリ内の一覧 (idなし): テキストは Vim で、それ以外は標準アプリで開く
+      let l:mime = trim(system('file -b --mime-type ' . shellescape(l:path)))
+      if !v:shell_error && (l:mime =~# '^text/' || index(['application/json', 'application/xml', 'application/javascript', 'application/x-sh'], l:mime) >= 0)
+        if l:key ==# 'ctrl-t'
+          execute 'tabedit ' . fnameescape(l:path)
+        elseif l:key ==# 'ctrl-v'
+          execute 'vsplit ' . fnameescape(l:path)
+        else
+          execute 'edit ' . fnameescape(l:path)
+        endif
+      else
+        call add(l:external_cmds, ['open', l:path])
+      endif
+    elseif !empty(l:path) && isdirectory(l:path)
+      call add(l:external_cmds, ['open', l:path])
     endif
   endfor
   if !empty(l:external_cmds)
@@ -1275,6 +1291,7 @@ function! s:Vestibulet() abort
   let l:qvb = shellescape(l:vb)
   let l:opts = [
     \ '--prompt=[VESTIBULET BOOKMARK] ',
+    \ '--header=Ctrl-R: 関連 / Ctrl-B: ブックマーク / Alt-→: 入る / Alt-←: 戻る / Ctrl-Y: コピー',
     \ '--layout=reverse',
     \ '--height=~60%',
     \ '--cycle',
@@ -1283,9 +1300,11 @@ function! s:Vestibulet() abort
     \ '--delimiter=' . "\t",
     \ '--with-nth=3,4,12',
     \ '--expect=ctrl-t,ctrl-v,ctrl-y',
-    \ '--bind=ctrl-r:reload(' . l:qvb . ' related {1})',
-    \ '--bind=ctrl-b:reload(' . l:qvb . ' list)',
-    \ '--preview=' . l:qvb . ' show {1}',
+    \ '--bind=alt-right:transform(' . l:qvb . ' enter-actions {10})',
+    \ '--bind=alt-left:transform(' . l:qvb . ' back-actions)',
+    \ '--bind=ctrl-r:transform(' . l:qvb . ' related-actions {1})',
+    \ '--bind=ctrl-b:transform(' . l:qvb . ' bookmark-actions)',
+    \ '--preview=' . l:qvb . ' preview {1} {10}',
     \ '--preview-window=right:45%:wrap',
     \ ]
   call fzf#run(fzf#wrap({
@@ -1327,7 +1346,7 @@ function! s:VestibuletRelated() abort
   let l:qvb = shellescape(l:vb)
   let l:header = empty(l:rows)
     \ ? '関連項目なし (Ctrl-B: ブックマーク一覧)'
-    \ : 'Ctrl-B: ブックマーク一覧 / Ctrl-R: 関連を再表示 / Ctrl-Y: コピー'
+    \ : 'Ctrl-B: ブックマーク一覧 / Ctrl-R: 関連を再表示 / Alt-→: 入る / Alt-←: 戻る / Ctrl-Y: コピー'
   let l:opts = [
     \ '--prompt=[VESTIBULET RELATED] ',
     \ '--header=' . l:header,
@@ -1339,9 +1358,11 @@ function! s:VestibuletRelated() abort
     \ '--delimiter=' . "\t",
     \ '--with-nth=3,4,12',
     \ '--expect=ctrl-t,ctrl-v,ctrl-y',
-    \ '--bind=ctrl-r:reload(' . l:qvb . ' related {1})',
-    \ '--bind=ctrl-b:reload(' . l:qvb . ' list)',
-    \ '--preview=' . l:qvb . ' show {1}',
+    \ '--bind=alt-right:transform(' . l:qvb . ' enter-actions {10})',
+    \ '--bind=alt-left:transform(' . l:qvb . ' back-actions)',
+    \ '--bind=ctrl-r:transform(' . l:qvb . ' related-actions {1})',
+    \ '--bind=ctrl-b:transform(' . l:qvb . ' bookmark-actions)',
+    \ '--preview=' . l:qvb . ' preview {1} {10}',
     \ '--preview-window=right:45%:wrap',
     \ ]
   call fzf#run(fzf#wrap({

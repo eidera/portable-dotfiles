@@ -284,6 +284,171 @@ cmd_show() {
   fi
 }
 
+# --- ディレクトリ直下の一覧 (画面内閲覧用) ---
+
+# パッケージ (.app 等) は中身に入らず1つの項目として開く。
+# GrabCue の isPackage 判定の近似として拡張子で見る。
+is_package_path() {
+  case ${${1:e}:l} in
+    app|bundle|framework|xcodeproj|xcworkspace|plugin|component|osax|appex|kext|qlgenerator|mdimporter|prefpane|saver|wdgt|action)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# 中に入って一覧できるディレクトリか。シンボリックリンクはリンク先で判定する。
+is_drillable_dir() {
+  [[ -d $1 ]] && ! is_package_path "$1"
+}
+
+cmd_is_drillable() {
+  is_drillable_dir "${1:-}"
+}
+
+# TSV の1項目用にタブ・改行を空白に寄せる
+clean_field() {
+  local v=$1
+  v=${v//$'\t'/ }
+  v=${v//$'\n'/ }
+  v=${v//$'\r'/ }
+  print -r -- "$v"
+}
+
+# ディレクトリ直下を既存形式と同じ12列TSVで出す (id は空)。
+# 隠しファイルは出さず、更新日の新しい順。リンク先がディレクトリの項目はフォルダ扱い。
+cmd_ls() {
+  local dirpath=${1:-}
+  [[ -n $dirpath ]] || die "ls: ディレクトリが必要です"
+  [[ -d $dirpath ]] || die "ls: ディレクトリではありません: $dirpath"
+  dirpath=${dirpath:a}
+  dirpath=${dirpath%/}
+  [[ -n $dirpath ]] || dirpath=/
+  local -a entries=()
+  if [[ $dirpath == / ]]; then
+    entries=( /*(Nom) )
+  else
+    entries=( ${dirpath}/*(Nom) )
+  fi
+  local p name kind avail extra
+  for p in "${entries[@]}"; do
+    name=$(clean_field "${p:t}")
+    avail=0
+    [[ -e $p ]] && avail=1
+    if is_drillable_dir "$p"; then
+      kind=folder
+      extra="▸ フォルダ"
+    elif [[ -d $p ]]; then
+      kind=file
+      extra="パッケージ"
+    else
+      kind=file
+      extra=""
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "" "$kind" "$name" "$(clean_field "$p")" 0 "$avail" 0 "" "" "$(clean_field "$p")" "" "$extra"
+  done
+}
+
+# ディレクトリ内の項目のプレビュー (id が無い行用)
+# 注意: 変数名に path を使うと zsh の PATH と連動して PATH を壊すので使わない
+cmd_show_path() {
+  local target=$1
+  [[ -n $target ]] || die "show-path: パスが必要です"
+  print -r -- "名前: ${target:t}"
+  if [[ -d $target ]] && is_package_path "$target"; then
+    print -r -- "種類: パッケージ"
+  elif [[ -d $target ]]; then
+    print -r -- "種類: ディレクトリ"
+  elif [[ -e $target ]]; then
+    print -r -- "種類: ファイル"
+  else
+    print -r -- "種類: 不明"
+  fi
+  print -r -- "パス: $target"
+  if [[ -L $target ]]; then
+    print -r -- "リンク先: $(readlink "$target")"
+  fi
+  if [[ -e $target ]]; then
+    print -r -- "実在: します"
+    if [[ -d $target ]] && ! is_package_path "$target"; then
+      print -r -- "項目数: $(find -H "$target" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+    elif [[ -f $target ]]; then
+      print -r -- "サイズ: $(stat -f%z "$target" 2>/dev/null) バイト"
+    fi
+  else
+    print -r -- "実在: しません"
+  fi
+}
+
+# プレビュー共通: id があれば項目の詳細、無ければパスから詳細を出す
+cmd_preview() {
+  if [[ -n ${1:-} ]]; then
+    cmd_show "$1"
+  elif [[ -n ${2:-} ]]; then
+    cmd_show_path "$2"
+  else
+    die "preview: 対象がありません"
+  fi
+}
+
+# --- fzf 画面内閲覧 (transform) ---
+# 状態は外部ファイルに持たず、プロンプトに現在地だけを入れる:
+#   [VESTIBULET DIR: <path> ]
+# Alt-← は親ディレクトリの一覧へ上がり、/ で押すとブックマーク一覧に戻る。
+
+bookmark_prompt='[VESTIBULET BOOKMARK]'
+related_prompt='[VESTIBULET RELATED]'
+
+# $FZF_PROMPT が DIR 形式なら現在地パスを出す。そうでなければ失敗する。
+prompt_dir_path() {
+  local p=$FZF_PROMPT
+  [[ $p == '[VESTIBULET DIR: '* ]] || return 1
+  p=${p#'[VESTIBULET DIR: '}
+  p=${p%' ]'}
+  p=${p%']'}
+  print -r -- "$p"
+}
+
+# fzf の transform の出力は、複数アクションを + 区切りの1行で返す必要がある (改行区切りだと先頭しか実行されない)
+cmd_enter_actions() {
+  local target=${1:-}
+  while [[ $target != / && $target == */ ]]; do
+    target=${target%/}
+  done
+  if [[ -z $target ]] || ! is_drillable_dir "$target"; then
+    print -r -- noop
+    return 0
+  fi
+  print -r -- "change-prompt([VESTIBULET DIR: ${target} ])+clear-query+reload(${VB_SELF} ls ${(q)target})"
+}
+
+cmd_back_actions() {
+  local cur="" parent=""
+  cur=$(prompt_dir_path) || { print -r -- noop; return 0; }
+  if [[ -z $cur || $cur == / ]]; then
+    print -r -- "change-prompt(${bookmark_prompt})+clear-query+reload(${VB_SELF} list)"
+    return 0
+  fi
+  parent=${cur:h}
+  [[ -n $parent ]] || parent=/
+  print -r -- "change-prompt([VESTIBULET DIR: ${parent} ])+clear-query+reload(${VB_SELF} ls ${(q)parent})"
+}
+
+cmd_bookmark_actions() {
+  print -r -- "change-prompt(${bookmark_prompt})+clear-query+reload(${VB_SELF} list)"
+}
+
+cmd_related_actions() {
+  local cur=""
+  if cur=$(prompt_dir_path); then
+    print -r -- "change-prompt(${related_prompt})+clear-query+reload(${VB_SELF} related-path ${(q)cur})"
+  elif [[ -n ${1:-} ]]; then
+    print -r -- "change-prompt(${related_prompt})+clear-query+reload(${VB_SELF} related ${(q)1})"
+  else
+    print -r -- noop
+  fi
+}
+
 uuid_b64url() {
   local hex=${1//-/}
   printf '%s' "$hex" | xxd -r -p | base64 | tr -d '\n\r' | tr '+/' '-_' | tr -d '='
@@ -374,9 +539,11 @@ run_pick() {
     --tiebreak=index
     --multi
     --expect=ctrl-y
-    --bind="ctrl-r:reload($self_abs related {1})"
-    --bind="ctrl-b:reload($self_abs list)"
-    --preview="$self_abs show {1}"
+    --bind="alt-right:transform($self_abs enter-actions {10})"
+    --bind="alt-left:transform($self_abs back-actions)"
+    --bind="ctrl-r:transform($self_abs related-actions {1})"
+    --bind="ctrl-b:transform($self_abs bookmark-actions)"
+    --preview="$self_abs preview {1} {10}"
     --preview-window='right:45%:wrap'
   )
   [[ -n $header ]] && fzf_opts+=(--header="$header")
@@ -409,7 +576,7 @@ cmd_pick() {
   initial=$("$self_abs" list) || exit $?
   [[ -n $initial ]] || die "ブックマークがありません"
   run_pick "$initial" '[VESTIBULET BOOKMARK] ' \
-    $'Ctrl-R: 関連項目 / Ctrl-B: ブックマーク一覧 / Ctrl-Y: コピー'
+    $'Ctrl-R: 関連項目 / Ctrl-B: ブックマーク一覧 / Alt-→: 入る / Alt-←: 戻る / Ctrl-Y: コピー'
 }
 
 cmd_pick_related() {
@@ -422,7 +589,7 @@ cmd_pick_related() {
   initial=$("$self_abs" related-path "$target_path") || exit $?
   local header
   if [[ -n $initial ]]; then
-    header=$'Ctrl-B: ブックマーク一覧 / Ctrl-R: 関連を再表示 / Ctrl-Y: コピー'
+    header=$'Ctrl-B: ブックマーク一覧 / Ctrl-R: 関連を再表示 / Alt-→: 入る / Alt-←: 戻る / Ctrl-Y: コピー'
   else
     header='関連項目なし (Ctrl-B: ブックマーク一覧)'
   fi
@@ -434,6 +601,7 @@ usage() {
   print -r -- "  list                 ブックマークをTSVで出す"
   print -r -- "  related <id>         関連項目をTSVで出す (先頭=アンカー、提供側の順序)"
   print -r -- "  related-path <path>  パスに完全一致する項目の関連項目をTSVで出す (無ければ空)"
+  print -r -- "  ls <dir>             ディレクトリ直下をTSVで出す (画面内閲覧用)"
   print -r -- "  show <id>            プレビュー用の詳細を出す"
   print -r -- "  open <id> [mode]     開く (default|filer|finder|route|ask|copy)"
   print -r -- "  copy-text            標準入力を pbcopy する"
@@ -445,7 +613,15 @@ case ${1:-} in
   list) cmd_list ;;
   related) cmd_related "${2:-}" ;;
   related-path) cmd_related_path "${2:-}" ;;
+  ls) cmd_ls "${2:-}" ;;
   show) cmd_show "${2:-}" ;;
+  show-path) cmd_show_path "${2:-}" ;;
+  preview) cmd_preview "${2:-}" "${3:-}" ;;
+  is-drillable) cmd_is_drillable "${2:-}" ;;
+  enter-actions) cmd_enter_actions "${2:-}" ;;
+  back-actions) cmd_back_actions ;;
+  bookmark-actions) cmd_bookmark_actions ;;
+  related-actions) cmd_related_actions "${2:-}" ;;
   open) cmd_open "${2:-}" "${3:-default}" ;;
   copy-text) cmd_copy_text ;;
   pick) cmd_pick ;;

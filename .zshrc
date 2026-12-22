@@ -568,7 +568,7 @@ zle -N fzf-open-bookmark
 bindkey "^o^o" fzf-open-bookmark
 ## }}}
 ## C-o C-vでVestibuletブックマークを開く {{{
-# vb pickが「キー<TAB>選んだ行(TSV)」を出す。fzf内ではCtrl-R=関連項目、Ctrl-B=ブックマーク一覧に戻る、Ctrl-Y=コピー(コピー済みなので何もしない)
+# vb pickが「キー<TAB>選んだ行(TSV)」を出す。fzf内ではCtrl-R=関連項目、Ctrl-B=ブックマーク一覧に戻る、Ctrl-Y=コピー(コピー済みなので何もしない)、Alt-→=ディレクトリに入る/Alt-←=戻る
 if [[ $(uname -s) == Darwin ]]; then
 # vb pick / pick-related の出力 (キー<TAB>選んだ行群) をコマンドラインに適用する共通処理
 function fzf-vestibulet-apply() {
@@ -585,10 +585,12 @@ function fzf-vestibulet-apply() {
       [ -n "$row" ] || continue
       id=$(printf '%s' "$row" | awk -F'\t' '{print $1}')
       target_path=$(printf '%s' "$row" | awk -F'\t' '{print $10}')
-      if [ -d "$target_path" ]; then
+      if [ -n "$target_path" ] && vb is-drillable "$target_path"; then
         cmd_parts+=("cd ${(q)target_path}")
       elif [ -n "$id" ]; then
         cmd_parts+=("vb open ${(q)id}")
+      elif [ -n "$target_path" ] && [ -e "$target_path" ]; then
+        cmd_parts+=("open ${(q)target_path}")
       fi
     done
     [ ${#cmd_parts} -gt 0 ] || return
