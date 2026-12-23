@@ -2100,6 +2100,7 @@ augroup END
 
 " QFixHowm のキーバインドが動作しなくなったときにリカバリーする
 function! RecoveryHowmKeybind()
+  call qfixmemo#Init()
   nnoremap <buffer> <silent> <CR> :call QFixMemoUserModeCR()<CR>
   call howm_schedule#Init()
 endfunction
