@@ -886,7 +886,7 @@ xnoremap <silent> ,,o :<C-U>call <SID>OpenUnderCursor(1)<CR>
 " セッション保存・復元（明示実行のみ） {{{
 " ~/.session.vim/ 配下に YYYY-MM-DD_HH:MM:SS[_コメント].vim（ローカルTZ）で保存。終了時・起動時の自動はしない
 " 保存時に任意コメント可。復元・削除は常に選択式。一覧は新しい順（先頭＝最新）
-set sessionoptions=blank,buffers,curdir,folds,help,tabpages,winsize,winpos
+set sessionoptions=blank,buffers,curdir,folds,help,tabpages,winsize
 let s:session_dir = expand('~/.session.vim')
 
 function! s:SessionStamp() abort
